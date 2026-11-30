@@ -106,6 +106,7 @@ func TestPodSets(t *testing.T) {
 			}},
 		})
 		if withTemplate {
+			ps.Template.Labels = map[string]string{}
 			ps.Template.Annotations = map[string]string{}
 		}
 		return *ps.Obj()
@@ -1627,7 +1628,7 @@ func TestCustomEquivalenceOptions(t *testing.T) {
 			wl := utiltestingapi.MakeWorkload("wl", "ns").
 				ControllerReference(gvk, tc.desired.Name, string(tc.desired.UID)).PodSets(podSets...)
 			if tc.current {
-				wl.Annotations(map[string]string{inlineInitContainersAnnotation: "true"})
+				wl.Annotations(map[string]string{podSetsIncludeTemplateInitContainersAnnotation: "true"})
 			}
 			if tc.reserved {
 				assignments := make([]kueue.PodSetAssignment, 0, len(podSets))
@@ -1756,8 +1757,9 @@ func TestReconciler(t *testing.T) {
 	pendingOverlap.Status = kueue.WorkloadStatus{}
 	pendingOverlap.Annotations = map[string]string{"example.com/keep": "yes"}
 	wantRebuilt := pendingOverlap.DeepCopy()
-	wantRebuilt.Annotations[inlineInitContainersAnnotation] = "true"
+	wantRebuilt.Annotations[podSetsIncludeTemplateInitContainersAnnotation] = "true"
 	wantRebuilt.Spec.PodSets[driverPodSetIndex].Template.Spec.InitContainers = []corev1.Container{*init4}
+	wantRebuilt.Spec.PodSets[driverPodSetIndex].Template.Labels = map[string]string{}
 	wantRebuilt.Spec.PodSets[driverPodSetIndex].Template.Annotations = map[string]string{}
 
 	cases := map[string]struct {
@@ -1799,7 +1801,7 @@ func TestReconciler(t *testing.T) {
 			sparkApp: testSparkApp.DeepCopy(),
 			wantWorkloads: []kueue.Workload{
 				*utiltestingapi.MakeWorkload(testSparkApp.Name, testSparkApp.Namespace).
-					Annotations(map[string]string{inlineInitContainersAnnotation: "true"}).
+					Annotations(map[string]string{podSetsIncludeTemplateInitContainersAnnotation: "true"}).
 					PodSets(
 						*utiltestingapi.MakePodSet("driver", 1).Obj(),
 						*utiltestingapi.MakePodSet("executor", 1).Obj(),

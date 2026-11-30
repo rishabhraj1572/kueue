@@ -334,7 +334,7 @@ var _ = ginkgo.Describe("SparkApplication controller interacting with scheduler"
 		behavioral.ExpectWorkloadsToBeAdmittedByKeys(ctx, k8sClient, wlKey)
 		var wl kueue.Workload
 		gomega.Expect(k8sClient.Get(ctx, wlKey, &wl)).To(gomega.Succeed())
-		gomega.Expect(wl.Annotations).To(gomega.HaveKeyWithValue("kueue.x-k8s.io/spark-inline-init-containers", "true"))
+		gomega.Expect(wl.Annotations).To(gomega.HaveKeyWithValue("kueue.x-k8s.io/spark-podsets-include-template-init-containers", "true"))
 		gomega.Expect(wl.Spec.PodSets[0].Template.Spec.InitContainers).To(gomega.HaveExactElements(gomega.BeComparableTo(*init3)))
 
 		ginkgo.By("reporting the application running and changing only its template CPU request")
@@ -362,14 +362,15 @@ var _ = ginkgo.Describe("SparkApplication controller interacting with scheduler"
 		init4 := utiltesting.MakeContainer().Name("prepare").Image("init").WithResourceReq(corev1.ResourceCPU, "4").Obj()
 		gomega.Eventually(func(g gomega.Gomega) {
 			g.Expect(k8sClient.Get(ctx, wlKey, &wl)).To(gomega.Succeed())
-			g.Expect(wl.Annotations).To(gomega.HaveKeyWithValue("kueue.x-k8s.io/spark-inline-init-containers", "true"))
+			g.Expect(wl.Annotations).To(gomega.HaveKeyWithValue("kueue.x-k8s.io/spark-podsets-include-template-init-containers", "true"))
 			g.Expect(wl.Spec.PodSets[0].Template.Spec.InitContainers).To(gomega.HaveExactElements(gomega.BeComparableTo(*init4)))
 			g.Expect(wl.Status.Conditions).To(utiltesting.HaveConditionStatusTrue(kueue.WorkloadAdmitted))
+			g.Expect(wl.Status.Admission).NotTo(gomega.BeNil())
+			reservedCPU := make(map[kueue.PodSetReference]int64)
 			for _, assignment := range wl.Status.Admission.PodSetAssignments {
-				if assignment.Name == "driver" {
-					g.Expect(assignment.ResourceUsage.Cpu().MilliValue()).To(gomega.Equal(int64(4000)))
-				}
+				reservedCPU[assignment.Name] = assignment.ResourceUsage.Cpu().MilliValue()
 			}
+			g.Expect(reservedCPU).To(gomega.HaveKeyWithValue(kueue.PodSetReference("driver"), int64(4000)))
 		}, behavioral.Timeout, behavioral.Interval).Should(gomega.Succeed())
 	})
 

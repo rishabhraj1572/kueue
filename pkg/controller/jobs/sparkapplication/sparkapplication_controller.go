@@ -64,8 +64,8 @@ const (
 	// minSparkVersionForPodTemplates is the first Spark version supporting pod templates.
 	minSparkVersionForPodTemplates = "3.0.0"
 
-	// inlineInitContainersAnnotation marks Workloads whose PodSets include template init containers.
-	inlineInitContainersAnnotation = "kueue.x-k8s.io/spark-inline-init-containers"
+	// podSetsIncludeTemplateInitContainersAnnotation marks Workloads whose PodSets include template init containers.
+	podSetsIncludeTemplateInitContainersAnnotation = "kueue.x-k8s.io/spark-podsets-include-template-init-containers"
 
 	// maxExecutorIDAnnotation records the highest executor ID of the current
 	// submission, which feeds the elastic workload-slice name.
@@ -142,23 +142,23 @@ var _ jobframework.GenericJob = (*SparkApplication)(nil)
 var _ jobframework.ElasticWorkloadNameProvider = (*SparkApplication)(nil)
 var _ jobframework.JobWithCustomAnnotations = (*SparkApplication)(nil)
 var _ jobframework.JobWithPartialPreemption = (*SparkApplication)(nil)
-var _ jobframework.JobWithWorkloadAnnotations = (*SparkApplication)(nil)
+var _ jobframework.JobWithWorkloadConstructionAnnotations = (*SparkApplication)(nil)
 var _ jobframework.JobWithCustomEquivalenceOptions = (*SparkApplication)(nil)
 
-// WorkloadAnnotations records how the PodSets were built. Deduplication can
+// WorkloadConstructionAnnotations records how the PodSets were built. Deduplication can
 // produce identical PodSets from a template and a role-only specification.
-func (j *SparkApplication) WorkloadAnnotations() map[string]string {
-	return map[string]string{inlineInitContainersAnnotation: "true"}
+func (j *SparkApplication) WorkloadConstructionAnnotations() map[string]string {
+	return map[string]string{podSetsIncludeTemplateInitContainersAnnotation: "true"}
 }
 
 // Older Workloads recorded only role-level init containers. Keep their reservation
 // while the application can still be running, provided both PodSets match that layout.
 // TODO: After two minor releases containing this fix, assess supported upgrade
-// paths and remove the legacy branch, annotation, WorkloadAnnotations provider,
-// JobWithWorkloadAnnotations hook, and equality option if they have no other users.
+// paths and remove the legacy branch, annotation, WorkloadConstructionAnnotations provider,
+// JobWithWorkloadConstructionAnnotations hook, and equality option if they have no other users.
 func (j *SparkApplication) CustomEquivalenceOptions(_ context.Context, _ client.Client, wl *kueue.Workload) []equality.ComparePodSetsOption {
 	// Current reservations must use full init-container comparison.
-	if wl.Annotations[inlineInitContainersAnnotation] == "true" {
+	if wl.Annotations[podSetsIncludeTemplateInitContainersAnnotation] == "true" {
 		return nil
 	}
 	// Unreserved Workloads can be rebuilt with current accounting.
