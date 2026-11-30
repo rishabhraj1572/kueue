@@ -153,7 +153,8 @@ func (j *SparkApplication) WorkloadConstructionAnnotations() map[string]string {
 
 // Older Workloads recorded only role-level init containers. Keep their reservation
 // while the application can still be running, provided both PodSets match that layout.
-// TODO: After two minor releases containing this fix, assess supported upgrade
+// TODO(https://github.com/kubernetes-sigs/kueue/issues/20014): After two minor
+// releases containing this fix, assess supported upgrade
 // paths and remove the legacy branch, annotation, WorkloadConstructionAnnotations provider,
 // JobWithWorkloadConstructionAnnotations hook, and equality option if they have no other users.
 func (j *SparkApplication) CustomEquivalenceOptions(_ context.Context, _ client.Client, wl *kueue.Workload) []equality.ComparePodSetsOption {
