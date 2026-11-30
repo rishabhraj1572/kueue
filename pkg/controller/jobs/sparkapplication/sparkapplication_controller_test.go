@@ -126,6 +126,16 @@ func TestPodSets(t *testing.T) {
 				wantPodSet(executorPodSetName, sparkcommon.Spark3DefaultExecutorContainerName, true, *executorInit, *configure),
 			},
 		},
+		"disabled accounting gate ignores inline templates": {
+			sparkApp: testSparkApp.Clone().SparkVersion("3.5.0").
+				DriverTemplate(driverTemplate.DeepCopy()).ExecutorTemplate(executorTemplate.DeepCopy()).
+				DriverInitContainers(*roleInit).ExecutorInitContainers(*configure).Obj(),
+			featureGates: map[featuregate.Feature]bool{features.SparkApplicationTemplateInitContainerAccounting: false},
+			want: []kueue.PodSet{
+				wantPodSet(driverPodSetName, sparkcommon.SparkDriverContainerName, true, *roleInit),
+				wantPodSet(executorPodSetName, sparkcommon.Spark3DefaultExecutorContainerName, true, *configure),
+			},
+		},
 		"Spark 2 ignores inline templates": {
 			sparkApp: testSparkApp.Clone().SparkVersion("2.4.8").
 				DriverTemplate(driverTemplate.DeepCopy()).ExecutorTemplate(executorTemplate.DeepCopy()).
@@ -1553,6 +1563,19 @@ func TestFinished(t *testing.T) {
 	}
 }
 
+func TestWorkloadConstructionAnnotations(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			features.SetFeatureGateDuringTest(t, features.SparkApplicationTemplateInitContainerAccounting, enabled)
+			app := &SparkApplication{}
+			want := map[string]string{podSetsIncludeTemplateInitContainersAnnotation: strconv.FormatBool(enabled)}
+			if diff := cmp.Diff(want, app.WorkloadConstructionAnnotations()); diff != "" {
+				t.Errorf("WorkloadConstructionAnnotations() mismatch (-want +got):\\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestCustomEquivalenceOptions(t *testing.T) {
 	init3 := utiltesting.MakeContainer().Name("prepare").Image("init").WithResourceReq(corev1.ResourceCPU, "3").Obj()
 	init4 := utiltesting.MakeContainer().Name("prepare").Image("init").WithResourceReq(corev1.ResourceCPU, "4").Obj()
@@ -1567,11 +1590,12 @@ func TestCustomEquivalenceOptions(t *testing.T) {
 			SparkVersion("3.5.0").Suspend(false).AppState(sparkappv1beta2.ApplicationStateRunning)
 	}
 	cases := map[string]struct {
-		original *sparkappv1beta2.SparkApplication
-		desired  *sparkappv1beta2.SparkApplication
-		current  bool
-		reserved bool
-		want     bool
+		original    *sparkappv1beta2.SparkApplication
+		desired     *sparkappv1beta2.SparkApplication
+		current     bool
+		reserved    bool
+		disableGate bool
+		want        bool
 	}{
 		"legacy running reservation": {
 			original: app().ExecutorInitContainers(*configure).Obj(),
@@ -1611,6 +1635,34 @@ func TestCustomEquivalenceOptions(t *testing.T) {
 			current:  true,
 			reserved: true,
 		},
+		"running current reservation survives disabling accounting": {
+			original:    app().DriverTemplate(template(init3)).Obj(),
+			desired:     app().DriverTemplate(template(init3)).Obj(),
+			current:     true,
+			reserved:    true,
+			disableGate: true,
+			want:        true,
+		},
+		"changed current reservation is not preserved when disabling accounting": {
+			original:    app().DriverTemplate(template(init3)).Obj(),
+			desired:     app().DriverTemplate(template(init4)).Obj(),
+			current:     true,
+			reserved:    true,
+			disableGate: true,
+		},
+		"unreserved current workload is rebuilt when disabling accounting": {
+			original:    app().DriverTemplate(template(init3)).Obj(),
+			desired:     app().DriverTemplate(template(init3)).Obj(),
+			current:     true,
+			disableGate: true,
+		},
+		"legacy running workload matches with accounting disabled": {
+			original:    app().ExecutorInitContainers(*configure).Obj(),
+			desired:     app().DriverTemplate(template(init3)).ExecutorInitContainers(*configure).Obj(),
+			reserved:    true,
+			disableGate: true,
+			want:        true,
+		},
 		"overlapping template request changed on a legacy workload": {
 			original: app().DriverInitContainers(*init3).Obj(),
 			desired:  app().DriverTemplate(template(init4)).DriverInitContainers(*init3).Obj(),
@@ -1636,6 +1688,7 @@ func TestCustomEquivalenceOptions(t *testing.T) {
 				}
 				wl.ReserveQuotaAt(utiltestingapi.MakeAdmission("cq").PodSets(assignments...).Obj(), time.Now()).AdmittedAt(true, time.Now())
 			}
+			features.SetFeatureGateDuringTest(t, features.SparkApplicationTemplateInitContainerAccounting, !tc.disableGate)
 			match, err := jobframework.EquivalentToWorkload(t.Context(), utiltesting.NewFakeClient(), (*SparkApplication)(tc.desired), wl.Obj())
 			if err != nil || match != tc.want {
 				t.Fatalf("EquivalentToWorkload() = %v, %v; want %v, nil", match, err, tc.want)

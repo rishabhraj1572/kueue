@@ -148,29 +148,34 @@ var _ jobframework.JobWithCustomEquivalenceOptions = (*SparkApplication)(nil)
 // WorkloadConstructionAnnotations records how the PodSets were built. Deduplication can
 // produce identical PodSets from a template and a role-only specification.
 func (j *SparkApplication) WorkloadConstructionAnnotations() map[string]string {
-	return map[string]string{podSetsIncludeTemplateInitContainersAnnotation: "true"}
+	// Persist false explicitly so rebuilding a Workload in legacy mode also
+	// replaces a marker written while the feature was enabled.
+	return map[string]string{podSetsIncludeTemplateInitContainersAnnotation: strconv.FormatBool(features.Enabled(features.SparkApplicationTemplateInitContainerAccounting))}
 }
 
-// Older Workloads recorded only role-level init containers. Keep their reservation
-// while the application can still be running, provided both PodSets match that layout.
+// Preserve running reservations across an accounting-mode change, provided the
+// recorded init containers still match the application's specification in the
+// mode used when the Workload was constructed.
 // TODO(https://github.com/kubernetes-sigs/kueue/issues/20014): After two minor
 // releases containing this fix, assess supported upgrade
 // paths and remove the legacy branch, annotation, WorkloadConstructionAnnotations provider,
 // JobWithWorkloadConstructionAnnotations hook, and equality option if they have no other users.
+// Coordinate cleanup with removal of the accounting feature gate.
 func (j *SparkApplication) CustomEquivalenceOptions(_ context.Context, _ client.Client, wl *kueue.Workload) []equality.ComparePodSetsOption {
-	// Current reservations must use full init-container comparison.
-	if wl.Annotations[podSetsIncludeTemplateInitContainersAnnotation] == "true" {
+	// In the same accounting mode, use the normal exact init-container comparison.
+	recordedTemplateAccounting := wl.Annotations[podSetsIncludeTemplateInitContainersAnnotation] == "true"
+	if recordedTemplateAccounting == features.Enabled(features.SparkApplicationTemplateInitContainerAccounting) {
 		return nil
 	}
-	// Unreserved Workloads can be rebuilt with current accounting.
+	// Unreserved Workloads can be rebuilt in the configured accounting mode.
 	if !workload.HasQuotaReservation(wl) {
 		return nil
 	}
-	// Stopped applications no longer need their legacy reservation preserved.
+	// Stopped applications no longer need their previous reservation preserved.
 	if j.IsSuspended() && !j.IsActive() {
 		return nil
 	}
-	// The legacy layout has exactly one driver and one executor PodSet.
+	// The compatibility path expects one driver and one executor PodSet.
 	if len(wl.Spec.PodSets) != podSetsCount {
 		return nil
 	}
@@ -184,7 +189,7 @@ func (j *SparkApplication) CustomEquivalenceOptions(_ context.Context, _ client.
 		if role.Template != nil && len(role.Template.Spec.InitContainers) > 0 {
 			hasInlineInit = true
 		}
-		if !apiequality.Semantic.DeepEqual(wl.Spec.PodSets[i].Template.Spec.InitContainers, appendInitContainers(nil, role.InitContainers)) {
+		if !apiequality.Semantic.DeepEqual(wl.Spec.PodSets[i].Template.Spec.InitContainers, appendInitContainers(nil, sparkInitContainers(role, recordedTemplateAccounting))) {
 			return nil
 		}
 	}
