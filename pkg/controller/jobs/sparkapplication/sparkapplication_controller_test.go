@@ -1570,7 +1570,7 @@ func TestWorkloadConstructionAnnotations(t *testing.T) {
 			app := &SparkApplication{}
 			want := map[string]string{podSetsIncludeTemplateInitContainersAnnotation: strconv.FormatBool(enabled)}
 			if diff := cmp.Diff(want, app.WorkloadConstructionAnnotations()); diff != "" {
-				t.Errorf("WorkloadConstructionAnnotations() mismatch (-want +got):\\n%s", diff)
+				t.Errorf("WorkloadConstructionAnnotations() mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -1767,6 +1767,7 @@ func TestReconciler(t *testing.T) {
 			psas = append(psas, utiltestingapi.MakePodSetAssignment(podSets[i].Name).Count(podSets[i].Count).Obj())
 		}
 		return utiltestingapi.MakeWorkload("wl", testNamespace.Name).
+			Queue(jobframework.QueueNameForObject(s)).
 			Finalizers(kueue.ResourceInUseFinalizerName).
 			ControllerReference(gvk, s.Name, string(s.UID)).
 			PodSets(podSets...).
