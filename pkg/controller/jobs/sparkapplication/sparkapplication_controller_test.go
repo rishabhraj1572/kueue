@@ -17,7 +17,6 @@ limitations under the License.
 package sparkapplication
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -82,11 +81,63 @@ func TestPodSets(t *testing.T) {
 	nodeSelector := map[string]string{"test": "test"}
 	testSparkApp := sparkapplicationtesting.MakeSparkApplication("sparkapp", "ns")
 
+	driverInit := utiltesting.MakeContainer().Name("prepare").Image("init").WithResourceReq(corev1.ResourceCPU, "3").Obj()
+	executorInit := utiltesting.MakeContainer().Name("prepare").Image("init").WithResourceReq(corev1.ResourceCPU, "2").Obj()
+	roleInit := utiltesting.MakeContainer().Name("prepare").Image("init").Obj()
+	configure := utiltesting.MakeContainer().Name("configure").Image("init").Obj()
+	driverTemplate := &utiltestingapi.MakePodSet(driverPodSetName, 1).InitContainers(*driverInit).Obj().Template
+	executorTemplate := &utiltestingapi.MakePodSet(executorPodSetName, 1).InitContainers(*executorInit).Obj().Template
+	wantPodSet := func(name kueue.PodSetReference, containerName string, initContainers ...corev1.Container) kueue.PodSet {
+		return *utiltestingapi.MakePodSet(name, 1).PodSpec(corev1.PodSpec{
+			NodeSelector: map[string]string{},
+			Tolerations: []corev1.Toleration{},
+			InitContainers: initContainers,
+			Containers: []corev1.Container{{
+				Name: containerName,
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceCPU: resource.MustParse("100m"),
+						corev1.ResourceMemory: resource.MustParse("896Mi"),
+					},
+					Limits: corev1.ResourceList{
+						corev1.ResourceMemory: resource.MustParse("896Mi"),
+					},
+				},
+			}},
+		}).Obj()
+	}
+
 	testCases := map[string]struct {
 		sparkApp     *sparkappv1beta2.SparkApplication
 		featureGates map[featuregate.Feature]bool
 		want         []kueue.PodSet
 	}{
+		"template wins over duplicate and precedes distinct role container": {
+			sparkApp: testSparkApp.Clone().SparkVersion("3.0.0").
+				DriverTemplate(driverTemplate).ExecutorTemplate(executorTemplate).
+				DriverInitContainers(*roleInit).ExecutorInitContainers(*configure).Obj(),
+			want: []kueue.PodSet{
+				wantPodSet(driverPodSetName, sparkcommon.SparkDriverContainerName, *driverInit),
+				wantPodSet(executorPodSetName, sparkcommon.Spark3DefaultExecutorContainerName, *executorInit, *configure),
+			},
+		},
+		"Spark 2 ignores inline templates": {
+			sparkApp: testSparkApp.Clone().SparkVersion("2.4.8").
+				DriverTemplate(driverTemplate).ExecutorTemplate(executorTemplate).
+				DriverInitContainers(*roleInit).ExecutorInitContainers(*configure).Obj(),
+			want: []kueue.PodSet{
+				wantPodSet(driverPodSetName, sparkcommon.SparkDriverContainerName, *roleInit),
+				wantPodSet(executorPodSetName, sparkcommon.Spark3DefaultExecutorContainerName, *configure),
+			},
+		},
+		"role init containers without templates": {
+			sparkApp: testSparkApp.Clone().SparkVersion("3.5.0").
+				DriverInitContainers(*roleInit).ExecutorInitContainers(*configure).Obj(),
+			want: []kueue.PodSet{
+				wantPodSet(driverPodSetName, sparkcommon.SparkDriverContainerName, *roleInit),
+				wantPodSet(executorPodSetName, sparkcommon.Spark3DefaultExecutorContainerName, *configure),
+			},
+		},
 		"base": {
 			sparkApp: testSparkApp.Clone().
 				DriverNodeSelector(maps.Clone(nodeSelector)).
@@ -320,44 +371,6 @@ func TestPodSets(t *testing.T) {
 		})
 	}
 
-	t.Run("init containers", func(t *testing.T) {
-		driverInit := utiltesting.MakeContainer().Name("prepare").Image("init").WithResourceReq(corev1.ResourceCPU, "3").Obj()
-		executorInit := utiltesting.MakeContainer().Name("prepare").Image("init").WithResourceReq(corev1.ResourceCPU, "2").Obj()
-		roleInit := utiltesting.MakeContainer().Name("prepare").Image("init").Obj()
-		configure := utiltesting.MakeContainer().Name("configure").Image("init").Obj()
-		driverTemplate := &utiltestingapi.MakePodSet(driverPodSetName, 1).InitContainers(*driverInit).Obj().Template
-		executorTemplate := &utiltestingapi.MakePodSet(executorPodSetName, 1).InitContainers(*executorInit).Obj().Template
-		for name, tc := range map[string]struct {
-			version                          string
-			driverTemplate, executorTemplate *corev1.PodTemplateSpec
-			wantDriver, wantExecutor         []corev1.Container
-		}{
-			"template wins over duplicate and precedes distinct role container": {version: "3.0.0",
-				driverTemplate: driverTemplate, executorTemplate: executorTemplate,
-				wantDriver: []corev1.Container{*driverInit}, wantExecutor: []corev1.Container{*executorInit, *configure}},
-			"Spark 2 ignores inline templates": {version: "2.4.8",
-				driverTemplate: driverTemplate, executorTemplate: executorTemplate,
-				wantDriver: []corev1.Container{*roleInit}, wantExecutor: []corev1.Container{*configure}},
-			"no templates": {version: "3.5.0",
-				wantDriver: []corev1.Container{*roleInit}, wantExecutor: []corev1.Container{*configure}},
-		} {
-			t.Run(name, func(t *testing.T) {
-				app := testSparkApp.Clone().SparkVersion(tc.version).DriverTemplate(tc.driverTemplate).ExecutorTemplate(tc.executorTemplate).Obj()
-				app.Spec.Driver.InitContainers = []corev1.Container{*roleInit}
-				app.Spec.Executor.InitContainers = []corev1.Container{*configure}
-				sets, err := (*SparkApplication)(app).PodSets(t.Context(), nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if diff := cmp.Diff(tc.wantDriver, sets[driverPodSetIndex].Template.Spec.InitContainers); diff != "" {
-					t.Errorf("driver init containers (-want +got):\n%s", diff)
-				}
-				if diff := cmp.Diff(tc.wantExecutor, sets[executorPodSetIndex].Template.Spec.InitContainers); diff != "" {
-					t.Errorf("executor init containers (-want +got):\n%s", diff)
-				}
-			})
-		}
-	})
 }
 
 func TestPodSetsExecutorCount(t *testing.T) {
@@ -1536,6 +1549,96 @@ func TestFinished(t *testing.T) {
 	}
 }
 
+func TestCustomEquivalenceOptions(t *testing.T) {
+	init3 := utiltesting.MakeContainer().Name("prepare").Image("init").WithResourceReq(corev1.ResourceCPU, "3").Obj()
+	init4 := utiltesting.MakeContainer().Name("prepare").Image("init").WithResourceReq(corev1.ResourceCPU, "4").Obj()
+	renamed := utiltesting.MakeContainer().Name("prepare-v2").Image("init").WithResourceReq(corev1.ResourceCPU, "3").Obj()
+	configure := utiltesting.MakeContainer().Name("configure").Image("init").Obj()
+	changed := utiltesting.MakeContainer().Name("configure").Image("changed").Obj()
+	template := func(c *corev1.Container) *corev1.PodTemplateSpec {
+		return &utiltestingapi.MakePodSet(driverPodSetName, 1).InitContainers(*c).Obj().Template
+	}
+	app := func() *sparkapplicationtesting.SparkApplicationWrapper {
+		return sparkapplicationtesting.MakeSparkApplication("test-sparkapp", "ns").
+			SparkVersion("3.5.0").Suspend(false).AppState(sparkappv1beta2.ApplicationStateRunning)
+	}
+	cases := map[string]struct {
+		original *sparkappv1beta2.SparkApplication
+		desired *sparkappv1beta2.SparkApplication
+		current bool
+		reserved bool
+		want bool
+	}{
+		"legacy running reservation": {
+			original: app().ExecutorInitContainers(*configure).Obj(),
+			desired: app().DriverTemplate(template(init3)).ExecutorInitContainers(*configure).Obj(),
+			reserved: true,
+			want: true,
+		},
+		"pending workload": {
+			original: app().Obj(),
+			desired: app().DriverTemplate(template(init3)).Obj(),
+		},
+		"suspended app": {
+			original: app().Obj(),
+			desired: app().DriverTemplate(template(init3)).Suspend(true).AppState(sparkappv1beta2.ApplicationStateSuspended).Obj(),
+			reserved: true,
+		},
+		"role-level init container changed": {
+			original: app().ExecutorInitContainers(*configure).Obj(),
+			desired: app().DriverTemplate(template(init3)).ExecutorInitContainers(*changed).Obj(),
+			reserved: true,
+		},
+		"template init request changed on a current workload": {
+			original: app().DriverTemplate(template(init3)).Obj(),
+			desired: app().DriverTemplate(template(init4)).Obj(),
+			current: true,
+			reserved: true,
+		},
+		"overlapping template init container renamed after admission": {
+			original: app().DriverTemplate(template(init3)).DriverInitContainers(*init3).Obj(),
+			desired: app().DriverTemplate(template(renamed)).DriverInitContainers(*init3).Obj(),
+			current: true,
+			reserved: true,
+		},
+		"overlapping template request changed on a current workload": {
+			original: app().DriverTemplate(template(init3)).DriverInitContainers(*init3).Obj(),
+			desired: app().DriverTemplate(template(init4)).DriverInitContainers(*init3).Obj(),
+			current: true,
+			reserved: true,
+		},
+		"overlapping template request changed on a legacy workload": {
+			original: app().DriverInitContainers(*init3).Obj(),
+			desired: app().DriverTemplate(template(init4)).DriverInitContainers(*init3).Obj(),
+			reserved: true,
+			want: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			podSets, err := (*SparkApplication)(tc.original).PodSets(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wl := utiltestingapi.MakeWorkload("wl", "ns").PodSets(podSets...)
+			if tc.current {
+				wl.Annotations(map[string]string{inlineInitContainersAnnotation: "true"})
+			}
+			if tc.reserved {
+				assignments := make([]kueue.PodSetAssignment, 0, len(podSets))
+				for _, ps := range podSets {
+					assignments = append(assignments, utiltestingapi.MakePodSetAssignment(ps.Name).Count(ps.Count).Obj())
+				}
+				wl.ReserveQuotaAt(utiltestingapi.MakeAdmission("cq").PodSets(assignments...).Obj(), time.Now()).AdmittedAt(true, time.Now())
+			}
+			match, err := jobframework.EquivalentToWorkload(t.Context(), utiltesting.NewFakeClient(), (*SparkApplication)(tc.desired), wl.Obj())
+			if err != nil || match != tc.want {
+				t.Fatalf("EquivalentToWorkload() = %v, %v; want %v, nil", match, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestReconciler(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 
@@ -1645,14 +1748,9 @@ func TestReconciler(t *testing.T) {
 	overlap := running.DeepCopy()
 	overlap.Spec.Executor.Template = nil
 	overlap.Spec.Driver.InitContainers = []corev1.Container{*inlineInit.DeepCopy()}
-	setupClient := utiltesting.NewClientBuilder(sparkappv1beta2.AddToScheme).Build()
-	currentOverlap, err := jobframework.ConstructWorkload(t.Context(), setupClient, (*SparkApplication)(overlap), nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	currentOverlap.Status = makeAdmittedWorkload(overlap).Status
-	legacyOverlap := currentOverlap.DeepCopy()
-	delete(legacyOverlap.Annotations, inlineInitContainersAnnotation)
+	legacyOverlapApp := overlap.DeepCopy()
+	legacyOverlapApp.Spec.Driver.Template = nil
+	legacyOverlap := makeAdmittedWorkload(legacyOverlapApp).Obj()
 	overlap.Spec.Driver.Template.Spec.InitContainers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("4")
 
 	// Rebuilding an unreserved Workload also switches its PodSets to current accounting.
@@ -1666,38 +1764,6 @@ func TestReconciler(t *testing.T) {
 	wantRebuilt.Annotations[inlineInitContainersAnnotation] = "true"
 	wantRebuilt.Spec.PodSets[driverPodSetIndex].Template.Spec.InitContainers = suspendedOverlap.Spec.Driver.Template.Spec.InitContainers
 
-	t.Run("upgrade compatibility is limited to running reservations with legacy init containers", func(t *testing.T) {
-		suspended := running.DeepCopy()
-		suspended.Spec.Suspend = new(true)
-		suspended.Status.AppState.State = sparkappv1beta2.ApplicationStateSuspended
-		pending := legacy.DeepCopy()
-		pending.Status = kueue.WorkloadStatus{}
-		changedRole := running.DeepCopy()
-		changedRole.Spec.Executor.InitContainers[0].Image = "changed"
-		changedInline := running.DeepCopy()
-		changedInline.Spec.Driver.Template.Spec.InitContainers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("4")
-		renamedInline := overlap.DeepCopy()
-		renamedInline.Spec.Driver.Template.Spec.InitContainers[0].Name = "prepare-v2"
-		updated := makeAdmittedWorkload(running).Obj()
-		for name, tc := range map[string]struct {
-			app *sparkappv1beta2.SparkApplication
-			wl  *kueue.Workload
-		}{
-			"pending workload":                                            {app: running, wl: pending},
-			"suspended app":                                               {app: suspended, wl: legacy},
-			"role-level init container changed":                           {app: changedRole, wl: legacy},
-			"template init request changed on a current workload":         {app: changedInline, wl: updated},
-			"overlapping template init container renamed after admission": {app: renamedInline, wl: currentOverlap},
-		} {
-			t.Run(name, func(t *testing.T) {
-				match, err := jobframework.EquivalentToWorkload(t.Context(), utiltesting.NewFakeClient(), (*SparkApplication)(tc.app), tc.wl)
-				if err != nil || match {
-					t.Fatalf("EquivalentToWorkload() = %v, %v; want false, nil", match, err)
-				}
-			})
-		}
-	})
-
 	cases := map[string]struct {
 		reconcilerOptions []jobframework.Option
 		sparkApp          *sparkappv1beta2.SparkApplication
@@ -1705,7 +1771,6 @@ func TestReconciler(t *testing.T) {
 		workloads         []kueue.Workload
 		wantWorkloads     []kueue.Workload
 		wantRunning       bool
-		replaceWorkload   bool
 		comparePodSets    bool
 	}{
 		"suspended app updates legacy workload and preserves its other annotations": {
@@ -1713,11 +1778,6 @@ func TestReconciler(t *testing.T) {
 			workloads:      []kueue.Workload{*pendingOverlap},
 			wantWorkloads:  []kueue.Workload{*wantRebuilt},
 			comparePodSets: true,
-		},
-		"running app replaces current workload after an overlapping template init container changes": {
-			sparkApp:        overlap,
-			workloads:       []kueue.Workload{*currentOverlap},
-			replaceWorkload: true,
 		},
 		"running app retains legacy workload with overlapping template and role init containers": {
 			sparkApp:      overlap.DeepCopy(),
@@ -1855,37 +1915,6 @@ func TestReconciler(t *testing.T) {
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: sparkAppKey,
 			})
-			if tc.replaceWorkload {
-				if !errors.Is(err, jobframework.ErrNoMatchingWorkloads) {
-					t.Fatalf("Reconcile() error = %v, want %v", err, jobframework.ErrNoMatchingWorkloads)
-				}
-				var app sparkappv1beta2.SparkApplication
-				if err := kClient.Get(ctx, sparkAppKey, &app); err != nil {
-					t.Fatal(err)
-				}
-				if !(*SparkApplication)(&app).IsSuspended() {
-					t.Fatal("expected the application to be suspended")
-				}
-				// The Spark operator reports that the previous run has stopped.
-				app.Status.AppState.State = sparkappv1beta2.ApplicationStateSuspended
-				if err := kClient.Update(ctx, &app); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: sparkAppKey}); err != nil {
-					t.Fatal(err)
-				}
-				var replacement kueue.Workload
-				if err := kClient.Get(ctx, client.ObjectKeyFromObject(&tc.workloads[0]), &replacement); err != nil {
-					t.Fatal(err)
-				}
-				if replacement.Status.Admission != nil {
-					t.Fatal("replacement retained the old admission")
-				}
-				if diff := cmp.Diff(app.Spec.Driver.Template.Spec.InitContainers, replacement.Spec.PodSets[driverPodSetIndex].Template.Spec.InitContainers); diff != "" {
-					t.Errorf("replacement driver init containers (-want,+got):\n%s", diff)
-				}
-				return
-			}
 			if err != nil {
 				t.Errorf("Reconcile returned error: %v", err)
 			}

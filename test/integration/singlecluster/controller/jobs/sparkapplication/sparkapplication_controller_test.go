@@ -317,6 +317,62 @@ var _ = ginkgo.Describe("SparkApplication controller interacting with scheduler"
 		))
 	})
 
+	ginkgo.It("Should replace a current reservation when an overlapping template init container changes", func() {
+		ginkgo.By("creating a LocalQueue and an application with identical template and role init containers")
+		localQueue = utiltestingapi.MakeLocalQueue("local-queue", ns.Name).ClusterQueue(clusterQueue.Name).Obj()
+		behavioral.MustCreate(ctx, k8sClient, localQueue)
+		init3 := utiltesting.MakeContainer().Name("prepare").Image("init").WithResourceReq(corev1.ResourceCPU, "3").Obj()
+		template := utiltestingapi.MakePodSet("driver", 1).
+			Containers(*utiltesting.MakeContainer().Name(sparkcommon.SparkDriverContainerName).Image("spark").Obj()).
+			InitContainers(*init3).Obj().Template
+		app := testingsparkapplication.MakeSparkApplication(jobName, ns.Name).
+			Queue(localQueue.Name).SparkVersion("3.5.0").DriverTemplate(&template).
+			DriverInitContainers(*init3).Obj()
+		behavioral.MustCreate(ctx, k8sClient, app)
+		appKey := client.ObjectKeyFromObject(app)
+		wlKey := types.NamespacedName{Namespace: ns.Name, Name: workloadsparkapplication.GetWorkloadNameForSparkApplication(app.Name, app.UID)}
+		behavioral.ExpectWorkloadsToBeAdmittedByKeys(ctx, k8sClient, wlKey)
+		var wl kueue.Workload
+		gomega.Expect(k8sClient.Get(ctx, wlKey, &wl)).To(gomega.Succeed())
+		gomega.Expect(wl.Annotations).To(gomega.HaveKeyWithValue("kueue.x-k8s.io/spark-inline-init-containers", "true"))
+		gomega.Expect(wl.Spec.PodSets[0].Template.Spec.InitContainers).To(gomega.HaveExactElements(gomega.BeComparableTo(*init3)))
+
+		ginkgo.By("reporting the application running and changing only its template CPU request")
+		gomega.Eventually(func(g gomega.Gomega) {
+			g.Expect(k8sClient.Get(ctx, appKey, app)).To(gomega.Succeed())
+			g.Expect(ptr.Deref(app.Spec.Suspend, true)).To(gomega.BeFalse())
+			app.Status.AppState.State = sparkv1beta2.ApplicationStateRunning
+			g.Expect(k8sClient.Status().Update(ctx, app)).To(gomega.Succeed())
+		}, behavioral.Timeout, behavioral.Interval).Should(gomega.Succeed())
+		gomega.Eventually(func(g gomega.Gomega) {
+			g.Expect(k8sClient.Get(ctx, appKey, app)).To(gomega.Succeed())
+			app.Spec.Driver.Template.Spec.InitContainers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("4")
+			g.Expect(k8sClient.Update(ctx, app)).To(gomega.Succeed())
+		}, behavioral.Timeout, behavioral.Interval).Should(gomega.Succeed())
+
+		ginkgo.By("waiting for suspension and reporting that the operator stopped the application")
+		gomega.Eventually(func(g gomega.Gomega) {
+			g.Expect(k8sClient.Get(ctx, appKey, app)).To(gomega.Succeed())
+			g.Expect(ptr.Deref(app.Spec.Suspend, false)).To(gomega.BeTrue())
+			app.Status.AppState.State = sparkv1beta2.ApplicationStateSuspended
+			g.Expect(k8sClient.Status().Update(ctx, app)).To(gomega.Succeed())
+		}, behavioral.Timeout, behavioral.Interval).Should(gomega.Succeed())
+
+		ginkgo.By("checking the updated reservation accounts for the new template CPU request")
+		init4 := utiltesting.MakeContainer().Name("prepare").Image("init").WithResourceReq(corev1.ResourceCPU, "4").Obj()
+		gomega.Eventually(func(g gomega.Gomega) {
+			g.Expect(k8sClient.Get(ctx, wlKey, &wl)).To(gomega.Succeed())
+			g.Expect(wl.Annotations).To(gomega.HaveKeyWithValue("kueue.x-k8s.io/spark-inline-init-containers", "true"))
+			g.Expect(wl.Spec.PodSets[0].Template.Spec.InitContainers).To(gomega.HaveExactElements(gomega.BeComparableTo(*init4)))
+			g.Expect(wl.Status.Conditions).To(utiltesting.HaveConditionStatusTrue(kueue.WorkloadAdmitted))
+			for _, assignment := range wl.Status.Admission.PodSetAssignments {
+				if assignment.Name == "driver" {
+					g.Expect(assignment.ResourceUsage.Cpu().MilliValue()).To(gomega.Equal(int64(4000)))
+				}
+			}
+		}, behavioral.Timeout, behavioral.Interval).Should(gomega.Succeed())
+	})
+
 	ginkgo.It("Should keep the Workload admitted while the SparkApplication is in SUBMISSION_FAILED", func() {
 		ginkgo.By("creating localQueue")
 		localQueue = utiltestingapi.MakeLocalQueue("local-queue", ns.Name).ClusterQueue(clusterQueue.Name).Obj()
