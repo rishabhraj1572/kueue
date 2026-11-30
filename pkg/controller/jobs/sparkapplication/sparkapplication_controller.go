@@ -61,7 +61,10 @@ const (
 	driverPodSetName   = "driver"
 	executorPodSetName = "executor"
 
-	// inlineInitContainersAnnotation marks Workloads built with inline init container support.
+	// minSparkVersionForPodTemplates is the first Spark version supporting pod templates.
+	minSparkVersionForPodTemplates = "3.0.0"
+
+	// inlineInitContainersAnnotation marks Workloads whose PodSets include template init containers.
 	inlineInitContainersAnnotation = "kueue.x-k8s.io/spark-inline-init-containers"
 
 	// maxExecutorIDAnnotation records the highest executor ID of the current
@@ -151,9 +154,24 @@ func (j *SparkApplication) WorkloadAnnotations() map[string]string {
 // Older Workloads recorded only role-level init containers. Keep their reservation
 // while the application can still be running, provided both PodSets match that layout.
 func (j *SparkApplication) CustomEquivalenceOptions(_ context.Context, _ client.Client, wl *kueue.Workload) []equality.ComparePodSetsOption {
-	if wl.Annotations[inlineInitContainersAnnotation] == "true" ||
-		!workload.HasQuotaReservation(wl) || (j.IsSuspended() && !j.IsActive()) ||
-		len(wl.Spec.PodSets) != podSetsCount || sparkutil.CompareSemanticVersion(j.Spec.SparkVersion, "3.0.0") < 0 {
+	// Current reservations must use full init-container comparison.
+	if wl.Annotations[inlineInitContainersAnnotation] == "true" {
+		return nil
+	}
+	// Unreserved Workloads can be rebuilt with current accounting.
+	if !workload.HasQuotaReservation(wl) {
+		return nil
+	}
+	// Stopped applications no longer need their legacy reservation preserved.
+	if j.IsSuspended() && !j.IsActive() {
+		return nil
+	}
+	// The legacy layout has exactly one driver and one executor PodSet.
+	if len(wl.Spec.PodSets) != podSetsCount {
+		return nil
+	}
+	// Spark versions before 3.0 do not support pod templates.
+	if sparkutil.CompareSemanticVersion(j.Spec.SparkVersion, minSparkVersionForPodTemplates) < 0 {
 		return nil
 	}
 	roles := [...]*sparkv1beta2.SparkPodSpec{&j.Spec.Driver.SparkPodSpec, &j.Spec.Executor.SparkPodSpec}

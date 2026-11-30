@@ -1706,11 +1706,13 @@ func TestReconciler(t *testing.T) {
 		wantWorkloads     []kueue.Workload
 		wantRunning       bool
 		replaceWorkload   bool
+		comparePodSets    bool
 	}{
 		"suspended app updates legacy workload and preserves its other annotations": {
-			sparkApp:      suspendedOverlap,
-			workloads:     []kueue.Workload{*pendingOverlap},
-			wantWorkloads: []kueue.Workload{*wantRebuilt},
+			sparkApp:       suspendedOverlap,
+			workloads:      []kueue.Workload{*pendingOverlap},
+			wantWorkloads:  []kueue.Workload{*wantRebuilt},
+			comparePodSets: true,
 		},
 		"running app replaces current workload after an overlapping template init container changes": {
 			sparkApp:        overlap,
@@ -1903,6 +1905,13 @@ func TestReconciler(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.wantWorkloads, gotWorkloads.Items, workloadCmpOpts...); diff != "" {
 				t.Errorf("Workloads after reconcile (-want,+got):\n%s", diff)
+			}
+			if tc.comparePodSets && len(gotWorkloads.Items) == len(tc.wantWorkloads) {
+				for i := range tc.wantWorkloads {
+					if diff := cmp.Diff(tc.wantWorkloads[i].Spec.PodSets, gotWorkloads.Items[i].Spec.PodSets, cmpopts.EquateEmpty()); diff != "" {
+						t.Errorf("Workload PodSets after reconcile (-want,+got):\n%s", diff)
+					}
+				}
 			}
 		})
 	}

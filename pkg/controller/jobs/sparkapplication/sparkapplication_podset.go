@@ -276,6 +276,8 @@ func addVolumes(pod *corev1.Pod, app *sparkv1beta2.SparkApplication) error {
 	return nil
 }
 
+// addInitContainers models spark-submit loading the pod template before the
+// Spark Operator webhook adds role-level init containers.
 func addInitContainers(pod *corev1.Pod, app *sparkv1beta2.SparkApplication) error {
 	var spec *sparkv1beta2.SparkPodSpec
 	switch {
@@ -288,8 +290,9 @@ func addInitContainers(pod *corev1.Pod, app *sparkv1beta2.SparkApplication) erro
 	}
 
 	initContainers := spec.InitContainers
-	if spec.Template != nil && sparkutil.CompareSemanticVersion(app.Spec.SparkVersion, "3.0.0") >= 0 {
-		// Spark starts from the pod template before the operator adds role-level init containers.
+	// Check the version even though the operator validates templates, so Kueue
+	// also models older applications that may already exist.
+	if spec.Template != nil && sparkutil.CompareSemanticVersion(app.Spec.SparkVersion, minSparkVersionForPodTemplates) >= 0 {
 		initContainers = slices.Concat(spec.Template.Spec.InitContainers, initContainers)
 	}
 
