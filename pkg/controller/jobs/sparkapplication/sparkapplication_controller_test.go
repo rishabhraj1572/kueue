@@ -96,7 +96,7 @@ func TestPodSets(t *testing.T) {
 				Name: containerName,
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{
-						corev1.ResourceCPU: resource.MustParse("100m"),
+						corev1.ResourceCPU:    resource.MustParse("100m"),
 						corev1.ResourceMemory: resource.MustParse("896Mi"),
 					},
 					Limits: corev1.ResourceList{
@@ -375,7 +375,6 @@ func TestPodSets(t *testing.T) {
 			}
 		})
 	}
-
 }
 
 func TestPodSetsExecutorCount(t *testing.T) {
@@ -1576,47 +1575,47 @@ func TestCustomEquivalenceOptions(t *testing.T) {
 	}{
 		"legacy running reservation": {
 			original: app().ExecutorInitContainers(*configure).Obj(),
-			desired: app().DriverTemplate(template(init3)).ExecutorInitContainers(*configure).Obj(),
+			desired:  app().DriverTemplate(template(init3)).ExecutorInitContainers(*configure).Obj(),
 			reserved: true,
-			want: true,
+			want:     true,
 		},
 		"pending workload": {
 			original: app().Obj(),
-			desired: app().DriverTemplate(template(init3)).Obj(),
+			desired:  app().DriverTemplate(template(init3)).Obj(),
 		},
 		"suspended app": {
 			original: app().Obj(),
-			desired: app().DriverTemplate(template(init3)).Suspend(true).AppState(sparkappv1beta2.ApplicationStateSuspended).Obj(),
+			desired:  app().DriverTemplate(template(init3)).Suspend(true).AppState(sparkappv1beta2.ApplicationStateSuspended).Obj(),
 			reserved: true,
 		},
 		"role-level init container changed": {
 			original: app().ExecutorInitContainers(*configure).Obj(),
-			desired: app().DriverTemplate(template(init3)).ExecutorInitContainers(*changed).Obj(),
+			desired:  app().DriverTemplate(template(init3)).ExecutorInitContainers(*changed).Obj(),
 			reserved: true,
 		},
 		"template init request changed on a current workload": {
 			original: app().DriverTemplate(template(init3)).Obj(),
-			desired: app().DriverTemplate(template(init4)).Obj(),
-			current: true,
+			desired:  app().DriverTemplate(template(init4)).Obj(),
+			current:  true,
 			reserved: true,
 		},
 		"overlapping template init container renamed after admission": {
 			original: app().DriverTemplate(template(init3)).DriverInitContainers(*init3).Obj(),
-			desired: app().DriverTemplate(template(renamed)).DriverInitContainers(*init3).Obj(),
-			current: true,
+			desired:  app().DriverTemplate(template(renamed)).DriverInitContainers(*init3).Obj(),
+			current:  true,
 			reserved: true,
 		},
 		"overlapping template request changed on a current workload": {
 			original: app().DriverTemplate(template(init3)).DriverInitContainers(*init3).Obj(),
-			desired: app().DriverTemplate(template(init4)).DriverInitContainers(*init3).Obj(),
-			current: true,
+			desired:  app().DriverTemplate(template(init4)).DriverInitContainers(*init3).Obj(),
+			current:  true,
 			reserved: true,
 		},
 		"overlapping template request changed on a legacy workload": {
 			original: app().DriverInitContainers(*init3).Obj(),
-			desired: app().DriverTemplate(template(init4)).DriverInitContainers(*init3).Obj(),
+			desired:  app().DriverTemplate(template(init4)).DriverInitContainers(*init3).Obj(),
 			reserved: true,
-			want: true,
+			want:     true,
 		},
 	}
 	for name, tc := range cases {
