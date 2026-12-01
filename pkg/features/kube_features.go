@@ -413,11 +413,6 @@ const (
 	// Enables the Kubeflow's SparkApplication integration
 	SparkApplicationIntegration featuregate.Feature = "SparkApplicationIntegration"
 
-	// pr: https://github.com/kubernetes-sigs/kueue/pull/19838
-	// Includes inline Pod template init containers in SparkApplication quota accounting.
-	// Disable temporarily to use the previous accounting for new reservations.
-	SparkApplicationTemplateInitContainerAccounting featuregate.Feature = "SparkApplicationTemplateInitContainerAccounting"
-
 	// owner: @kshalot
 	//
 	// issue: https://github.com/kubernetes-sigs/kueue/issues/8303
@@ -1362,9 +1357,6 @@ var defaultVersionedFeatureGates = map[featuregate.Feature]featuregate.Versioned
 	},
 	SparkApplicationIntegration: {
 		{Version: version.MustParse("0.17"), Default: false, PreRelease: featuregate.Alpha},
-	},
-	SparkApplicationTemplateInitContainerAccounting: {
-		{Version: version.MustParse("0.21"), Default: true, PreRelease: featuregate.Beta},
 	},
 	MultiKueueOrchestratedPreemption: {
 		{Version: version.MustParse("0.17"), Default: false, PreRelease: featuregate.Alpha},

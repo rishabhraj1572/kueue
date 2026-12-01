@@ -33,7 +33,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	"sigs.k8s.io/kueue/pkg/features"
 	utilpod "sigs.k8s.io/kueue/pkg/util/pod"
 )
 
@@ -292,8 +291,7 @@ func addInitContainers(pod *corev1.Pod, app *sparkv1beta2.SparkApplication) erro
 
 	// Check the version even though the operator validates templates, so Kueue
 	// also models older applications that may already exist.
-	includeTemplate := features.Enabled(features.SparkApplicationTemplateInitContainerAccounting) &&
-		sparkutil.CompareSemanticVersion(app.Spec.SparkVersion, minSparkVersionForPodTemplates) >= 0
+	includeTemplate := sparkutil.CompareSemanticVersion(app.Spec.SparkVersion, minSparkVersionForPodTemplates) >= 0
 	pod.Spec.InitContainers = appendInitContainers(pod.Spec.InitContainers, sparkInitContainers(spec, includeTemplate))
 	return nil
 }

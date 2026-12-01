@@ -107,11 +107,9 @@ After an upgrade, new or readmitted SparkApplications may need more quota and re
 sufficient quota is available. Existing running applications with legacy reservations keep those
 reservations while their PodSets otherwise match.
 
-The Beta `SparkApplicationTemplateInitContainerAccounting` feature gate is enabled by default.
-Administrators can temporarily disable it (`SparkApplicationTemplateInitContainerAccounting=false`) to
-restore the previous init-container accounting for new or rebuilt Workloads. Running applications
-can retain a compatible reservation constructed with either accounting mode. Disabling this feature
-can under-reserve quota; it is intended only as a temporary upgrade escape hatch.
+If an inline template and a role-level init container were identical at admission, changing only
+the template's resource request can leave the running application with its existing reservation.
+A fresh admission uses the updated template request.
 {{% /alert %}}
 
 ### d. Dynamic allocation

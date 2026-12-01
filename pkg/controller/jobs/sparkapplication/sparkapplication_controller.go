@@ -64,9 +64,6 @@ const (
 	// minSparkVersionForPodTemplates is the first Spark version supporting pod templates.
 	minSparkVersionForPodTemplates = "3.0.0"
 
-	// podSetsIncludeTemplateInitContainersAnnotation marks Workloads whose PodSets include template init containers.
-	podSetsIncludeTemplateInitContainersAnnotation = "kueue.x-k8s.io/spark-podsets-include-template-init-containers"
-
 	// maxExecutorIDAnnotation records the highest executor ID of the current
 	// submission, which feeds the elastic workload-slice name.
 	maxExecutorIDAnnotation = "kueue.x-k8s.io/spark-max-executor-id"
@@ -142,32 +139,13 @@ var _ jobframework.GenericJob = (*SparkApplication)(nil)
 var _ jobframework.ElasticWorkloadNameProvider = (*SparkApplication)(nil)
 var _ jobframework.JobWithCustomAnnotations = (*SparkApplication)(nil)
 var _ jobframework.JobWithPartialPreemption = (*SparkApplication)(nil)
-var _ jobframework.JobWithWorkloadConstructionAnnotations = (*SparkApplication)(nil)
 var _ jobframework.JobWithCustomEquivalenceOptions = (*SparkApplication)(nil)
 
-// WorkloadConstructionAnnotations records how the PodSets were built. Deduplication can
-// produce identical PodSets from a template and a role-only specification.
-func (j *SparkApplication) WorkloadConstructionAnnotations() map[string]string {
-	// Persist false explicitly so rebuilding a Workload in legacy mode also
-	// replaces a marker written while the feature was enabled.
-	return map[string]string{podSetsIncludeTemplateInitContainersAnnotation: strconv.FormatBool(features.Enabled(features.SparkApplicationTemplateInitContainerAccounting))}
-}
-
-// Preserve running reservations across an accounting-mode change, provided the
-// recorded init containers still match the application's specification in the
-// mode used when the Workload was constructed.
-// TODO(https://github.com/kubernetes-sigs/kueue/issues/20014): After two minor
-// releases containing this fix, assess supported upgrade
-// paths and remove the legacy branch, annotation, WorkloadConstructionAnnotations provider,
-// JobWithWorkloadConstructionAnnotations hook, and equality option if they have no other users.
-// Coordinate cleanup with removal of the accounting feature gate.
+// CustomEquivalenceOptions preserves compatible running reservations across the
+// change from role-only to template-aware init-container accounting.
+// TODO(https://github.com/kubernetes-sigs/kueue/issues/20014): Revisit compatibility
+// after two minor releases containing the fix, accounting for supported upgrade paths.
 func (j *SparkApplication) CustomEquivalenceOptions(_ context.Context, _ client.Client, wl *kueue.Workload) []equality.ComparePodSetsOption {
-	// In the same accounting mode, use the normal exact init-container comparison.
-	recordedTemplateAccounting := wl.Annotations[podSetsIncludeTemplateInitContainersAnnotation] == "true"
-	if recordedTemplateAccounting == features.Enabled(features.SparkApplicationTemplateInitContainerAccounting) {
-		return nil
-	}
-	// Unreserved Workloads can be rebuilt in the configured accounting mode.
 	if !workload.HasQuotaReservation(wl) {
 		return nil
 	}
@@ -184,16 +162,16 @@ func (j *SparkApplication) CustomEquivalenceOptions(_ context.Context, _ client.
 		return nil
 	}
 	roles := [...]*sparkv1beta2.SparkPodSpec{&j.Spec.Driver.SparkPodSpec, &j.Spec.Executor.SparkPodSpec}
-	hasInlineInit := false
+	// Both roles must match the same accounting mode used to build the Workload.
+	var hasTemplateInit bool
+	matchesLegacy, matchesCurrent := true, true
 	for i, role := range roles {
-		if role.Template != nil && len(role.Template.Spec.InitContainers) > 0 {
-			hasInlineInit = true
-		}
-		if !apiequality.Semantic.DeepEqual(wl.Spec.PodSets[i].Template.Spec.InitContainers, appendInitContainers(nil, sparkInitContainers(role, recordedTemplateAccounting))) {
-			return nil
-		}
+		hasTemplateInit = hasTemplateInit || (role.Template != nil && len(role.Template.Spec.InitContainers) > 0)
+		stored := wl.Spec.PodSets[i].Template.Spec.InitContainers
+		matchesLegacy = matchesLegacy && apiequality.Semantic.DeepEqual(stored, appendInitContainers(nil, role.InitContainers))
+		matchesCurrent = matchesCurrent && apiequality.Semantic.DeepEqual(stored, appendInitContainers(nil, sparkInitContainers(role, true)))
 	}
-	if hasInlineInit {
+	if hasTemplateInit && (matchesLegacy || matchesCurrent) {
 		return []equality.ComparePodSetsOption{equality.WithIgnoreInitContainers()}
 	}
 	return nil

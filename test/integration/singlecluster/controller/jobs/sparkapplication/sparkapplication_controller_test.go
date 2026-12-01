@@ -317,7 +317,7 @@ var _ = ginkgo.Describe("SparkApplication controller interacting with scheduler"
 		))
 	})
 
-	ginkgo.It("Should replace a current reservation when an overlapping template init container changes", func() {
+	ginkgo.It("Should retain a running reservation and use the updated template request for a fresh application", func() {
 		ginkgo.By("creating a LocalQueue and an application with identical template and role init containers")
 		localQueue = utiltestingapi.MakeLocalQueue("local-queue", ns.Name).ClusterQueue(clusterQueue.Name).Obj()
 		behavioral.MustCreate(ctx, k8sClient, localQueue)
@@ -325,16 +325,18 @@ var _ = ginkgo.Describe("SparkApplication controller interacting with scheduler"
 		template := utiltestingapi.MakePodSet("driver", 1).
 			Containers(*utiltesting.MakeContainer().Name(sparkcommon.SparkDriverContainerName).Image("spark").Obj()).
 			InitContainers(*init3).Obj().Template
-		app := testingsparkapplication.MakeSparkApplication(jobName, ns.Name).
-			Queue(localQueue.Name).SparkVersion("3.5.0").DriverTemplate(&template).
-			DriverInitContainers(*init3).Obj()
+		newApp := func(name string, driverTemplate *corev1.PodTemplateSpec) *sparkv1beta2.SparkApplication {
+			return testingsparkapplication.MakeSparkApplication(name, ns.Name).
+				Queue(localQueue.Name).SparkVersion("3.5.0").DriverTemplate(driverTemplate).
+				DriverInitContainers(*init3).Obj()
+		}
+		app := newApp(jobName, template.DeepCopy())
 		behavioral.MustCreate(ctx, k8sClient, app)
 		appKey := client.ObjectKeyFromObject(app)
 		wlKey := types.NamespacedName{Namespace: ns.Name, Name: workloadsparkapplication.GetWorkloadNameForSparkApplication(app.Name, app.UID)}
 		behavioral.ExpectWorkloadsToBeAdmittedByKeys(ctx, k8sClient, wlKey)
 		var wl kueue.Workload
 		gomega.Expect(k8sClient.Get(ctx, wlKey, &wl)).To(gomega.Succeed())
-		gomega.Expect(wl.Annotations).To(gomega.HaveKeyWithValue("kueue.x-k8s.io/spark-podsets-include-template-init-containers", "true"))
 		gomega.Expect(wl.Spec.PodSets[0].Template.Spec.InitContainers).To(gomega.HaveExactElements(gomega.BeComparableTo(*init3)))
 
 		ginkgo.By("reporting the application running and changing only its template CPU request")
@@ -350,28 +352,32 @@ var _ = ginkgo.Describe("SparkApplication controller interacting with scheduler"
 			g.Expect(k8sClient.Update(ctx, app)).To(gomega.Succeed())
 		}, behavioral.Timeout, behavioral.Interval).Should(gomega.Succeed())
 
-		ginkgo.By("waiting for suspension and reporting that the operator stopped the application")
-		gomega.Eventually(func(g gomega.Gomega) {
-			g.Expect(k8sClient.Get(ctx, appKey, app)).To(gomega.Succeed())
-			g.Expect(ptr.Deref(app.Spec.Suspend, false)).To(gomega.BeTrue())
-			app.Status.AppState.State = sparkv1beta2.ApplicationStateSuspended
-			g.Expect(k8sClient.Status().Update(ctx, app)).To(gomega.Succeed())
-		}, behavioral.Timeout, behavioral.Interval).Should(gomega.Succeed())
-
-		ginkgo.By("checking the updated reservation accounts for the new template CPU request")
-		init4 := utiltesting.MakeContainer().Name("prepare").Image("init").WithResourceReq(corev1.ResourceCPU, "4").Obj()
-		gomega.Eventually(func(g gomega.Gomega) {
-			g.Expect(k8sClient.Get(ctx, wlKey, &wl)).To(gomega.Succeed())
-			g.Expect(wl.Annotations).To(gomega.HaveKeyWithValue("kueue.x-k8s.io/spark-podsets-include-template-init-containers", "true"))
-			g.Expect(wl.Spec.PodSets[0].Template.Spec.InitContainers).To(gomega.HaveExactElements(gomega.BeComparableTo(*init4)))
-			g.Expect(wl.Status.Conditions).To(utiltesting.HaveConditionStatusTrue(kueue.WorkloadAdmitted))
-			g.Expect(wl.Status.Admission).NotTo(gomega.BeNil())
+		expectDriverReservation := func(g gomega.Gomega, key client.ObjectKey, milliCPU int64) {
+			ginkgo.GinkgoHelper()
+			var current kueue.Workload
+			g.Expect(k8sClient.Get(ctx, key, &current)).To(gomega.Succeed())
+			g.Expect(current.Status.Conditions).To(utiltesting.HaveConditionStatusTrue(kueue.WorkloadAdmitted))
+			g.Expect(current.Status.Admission).NotTo(gomega.BeNil())
 			reservedCPU := make(map[kueue.PodSetReference]int64)
-			for _, assignment := range wl.Status.Admission.PodSetAssignments {
+			for _, assignment := range current.Status.Admission.PodSetAssignments {
 				reservedCPU[assignment.Name] = assignment.ResourceUsage.Cpu().MilliValue()
 			}
-			g.Expect(reservedCPU).To(gomega.HaveKeyWithValue(kueue.PodSetReference("driver"), int64(4000)))
-		}, behavioral.Timeout, behavioral.Interval).Should(gomega.Succeed())
+			g.Expect(reservedCPU).To(gomega.HaveKeyWithValue(kueue.PodSetReference("driver"), milliCPU))
+		}
+
+		ginkgo.By("checking the running application keeps its reservation")
+		gomega.Consistently(func(g gomega.Gomega) {
+			g.Expect(k8sClient.Get(ctx, appKey, app)).To(gomega.Succeed())
+			g.Expect(ptr.Deref(app.Spec.Suspend, true)).To(gomega.BeFalse())
+			expectDriverReservation(g, wlKey, 3000)
+		}, behavioral.ConsistentDuration, behavioral.ShortInterval).Should(gomega.Succeed())
+
+		ginkgo.By("admitting a fresh application with the updated template")
+		fresh := newApp("fresh-sparkapp", app.Spec.Driver.Template.DeepCopy())
+		behavioral.MustCreate(ctx, k8sClient, fresh)
+		freshKey := client.ObjectKey{Namespace: ns.Name, Name: workloadsparkapplication.GetWorkloadNameForSparkApplication(fresh.Name, fresh.UID)}
+		behavioral.ExpectWorkloadsToBeAdmittedByKeys(ctx, k8sClient, freshKey)
+		expectDriverReservation(gomega.Default, freshKey, 4000)
 	})
 
 	ginkgo.It("Should keep the Workload admitted while the SparkApplication is in SUBMISSION_FAILED", func() {

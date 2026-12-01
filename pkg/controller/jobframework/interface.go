@@ -230,12 +230,6 @@ type JobWithCustomWorkloadConditions interface {
 	CustomWorkloadConditions(wl *kueue.Workload) ([]metav1.Condition, bool)
 }
 
-// JobWithWorkloadConstructionAnnotations provides integration-owned annotations to persist
-// alongside the PodSets when a Workload is created or an unreserved one is rebuilt.
-type JobWithWorkloadConstructionAnnotations interface {
-	WorkloadConstructionAnnotations() map[string]string
-}
-
 // JobWithCustomEquivalenceOptions is an optional interface that should be implemented
 // by generic jobs when custom ComparePodSetsOption need to be passed to EquivalentToWorkload.
 type JobWithCustomEquivalenceOptions interface {
